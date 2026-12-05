@@ -23,6 +23,7 @@ turns on Game Mode in full screen. Every Mach-O is signed ad hoc, inside out.
 Nothing here is game data: the app it writes holds YOUR copy and is not for sharing.
 """
 import argparse
+import re
 import fnmatch
 import hashlib
 import json
@@ -43,7 +44,25 @@ ROOT = Path(__file__).resolve().parents[2]
 KIT = Path(__file__).resolve().parent
 APP_NAME = "Need for Speed Carbon"
 BINARY = "CarbonRecomp"
-VERSION = "0.1.0"
+# Where the in-game "Check for updates" row looks (F10 > Mods > Updates; kit host/update_check.cpp).
+RELEASES_REPO = "vasist15-source/nfs-carbon-mac"
+
+
+def app_version():
+    """The release this app is built from: the Setup app's source (.source-version, written by SetupApp.swift),
+    else this checkout's latest tag, as plain numbers ("1.0.0"). The update check compares it with GitHub's latest
+    release, so it must be the real one (it was always "0.1.0" before 2026-12-05)."""
+    text = ""
+    marker = ROOT / ".source-version"
+    if marker.is_file():
+        text = marker.read_text().strip()
+    if not text:
+        r = subprocess.run(["git", "describe", "--tags", "--abbrev=0"], cwd=ROOT, capture_output=True, text=True)
+        text = r.stdout.strip() if r.returncode == 0 else ""
+    m = re.match(r"v?(\d+(?:\.\d+)*)", text)
+    return m.group(1) if m else "0.0.0"
+
+
 MAGIC = {b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}
 # Beyond game.toml's [bundle] exclude: the installer and online-only leftovers.
 EXTRA_EXCLUDE = ["setup.exe", "server.cfg", "autorun.inf", "*.ico"]
@@ -262,11 +281,16 @@ def main():
             hd_ui.install(res / "Game", mod)
             (res / HD_MARKER).write_text("NFS Carbon Remastered UI installed by package.py --hd-ui\n")
 
+    version = app_version()
+    print(f"version: {version}")
+    # Update now (F10 > Mods > Updates) rebuilds from the same game folder; Setup asks if it has moved.
+    (res / "game-folder.txt").write_text(str(game) + "\n")
+
     info = tmp / "Contents/Info.plist"
     plist = plistlib.loads(info.read_bytes())
     plist.update(CFBundleName=APP_NAME, CFBundleDisplayName=APP_NAME, CFBundleExecutable="Launch",
                  CFBundleIdentifier=cfg["game"].get("bundle_id", "io.github.nfsc-native-mac"),
-                 CFBundleShortVersionString=VERSION, CFBundleVersion=VERSION,
+                 CFBundleShortVersionString=version, CFBundleVersion=version, RecompReleasesRepo=RELEASES_REPO,
                  LSApplicationCategoryType="public.app-category.racing-games", LSSupportsGameMode=True,
                  NSHighResolutionCapable=True)
     # The icon: the player's picture, else the game's own logo (from their GLOBAL files), else the icon

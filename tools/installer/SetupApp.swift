@@ -7,6 +7,7 @@
 // Adapted from the Need for Speed: Most Wanted Mac port's Setup app.
 //
 // Headless test: Setup --selftest GAME_FOLDER OUT_FOLDER   (same source preparation, check and build as the window)
+// Update now (the game's F10 > Mods > Updates): Setup --update GAME_FOLDER DEST_FOLDER checks, builds and starts the game.
 
 import AppKit
 import SwiftUI
@@ -190,6 +191,8 @@ final class Setup: ObservableObject {
     private var timer: Timer?
     private var partial = ""
     private var cancelled = false
+    /// Started by the game's Update now (--update): build as soon as the check passes, then start the game.
+    var autoUpdate = false
 
     init() {
         let apps = URL(fileURLWithPath: "/Applications")
@@ -279,6 +282,7 @@ final class Setup: ObservableObject {
                 self.gameOK = ok
                 self.gameStatus = text
                 self.phase = .idle
+                if ok && self.autoUpdate { self.build() }
             }
         }
     }
@@ -378,6 +382,10 @@ final class Setup: ObservableObject {
             phase = .done
             progress = 1
             message = "Built \(gameAppName) in \(elapsedText())."
+            if autoUpdate {
+                message = "Updated \(gameAppName) in \(elapsedText()). Starting the game…"
+                openGame()
+            }
         } else {
             phase = .failed
             message = failureSummary(lines)
@@ -579,6 +587,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count { runSnapshots(URL(fileURLWithPath: args[i + 1])) }
+        if let i = args.firstIndex(of: "--update") { startUpdate(Array(args[(i + 1)...])) }
+    }
+
+    /// --update GAME_FOLDER DEST_FOLDER, from the game's Update now: the folder the installed app was built from and
+    /// the folder it is in. A moved or missing game folder leaves the window waiting for one (then it builds at once).
+    func startUpdate(_ a: [String]) {
+        let s = Setup.shared
+        s.autoUpdate = true
+        if a.count > 1, !a[1].isEmpty { s.dest = URL(fileURLWithPath: a[1]) }
+        if let g = a.first, !g.isEmpty, FileManager.default.fileExists(atPath: g + "/NFSC.exe") {
+            s.useGame(URL(fileURLWithPath: g))
+        } else {
+            s.gameStatus = "Updating: your game folder has moved. Choose it again; the update builds as soon as it is checked."
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

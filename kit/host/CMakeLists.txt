@@ -220,7 +220,9 @@ if(APPLE AND NOT IOS)
   list(APPEND POP_PLATFORM_UI ${HOST}/sdl/perf_glass_mac.mm)
   # The window screen's refresh rate for the presenter's pacing (120 Hz panels; from NFSMW 3.0.3).
   list(APPEND POP_PLATFORM_UI ${HOST}/sdl/os_display_macos.mm)
-  set_source_files_properties(${HOST}/sdl/menu_glass_mac.mm ${HOST}/sdl/perf_glass_mac.mm
+  # Update now (F10 > Mods > Updates): GitHub's latest release, its Setup disk image, Setup --update.
+  list(APPEND POP_PLATFORM_UI ${HOST}/sdl/update_mac.mm)
+  set_source_files_properties(${HOST}/sdl/menu_glass_mac.mm ${HOST}/sdl/perf_glass_mac.mm ${HOST}/sdl/update_mac.mm
                               PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   list(APPEND FW_METAL "-framework AppKit")
 endif()

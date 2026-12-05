@@ -18,6 +18,20 @@
 #define RECOMP_SETTINGS_PAGE_TABS 0
 #endif
 
+// Update now lives in the macOS host (host/sdl/update_mac.mm); elsewhere these weak defaults hide the row.
+extern "C" __attribute__((weak)) int host_update_available(void) {
+    return 0;
+}
+extern "C" __attribute__((weak)) void host_update_activate(void) {}
+extern "C" __attribute__((weak)) void host_update_status(char *text, size_t cap) {
+    if (text && cap)
+        text[0] = 0;
+}
+extern "C" __attribute__((weak)) void host_update_detail(char *text, size_t cap) {
+    if (text && cap)
+        text[0] = 0;
+}
+
 namespace {
 
 enum Source : uint8_t {
@@ -31,6 +45,7 @@ enum Source : uint8_t {
     SRC_RESTORE_LOOK, // Test85: Restore appearance defaults (group graphics.appearance)
     SRC_RESTORE_GFX,  // Test85: Restore graphics defaults (image quality + appearance, not display/resolution)
     SRC_RESTORE_GROUP, // Test85: a Mods page section's Restore defaults (index: kModGroups entry)
+    SRC_UPDATE,        // Update now (host/sdl/update_mac.mm): check, download, quit and update
 };
 struct Item {
     Source src;
@@ -166,6 +181,10 @@ std::vector<Item> build(int tab) {
         v.push_back({SRC_APPLY, 0, {}});
         v.push_back({SRC_DISCARD, 0, {}});
     } else if (tab == 1) {
+        if (host_update_available()) {
+            header("Updates");
+            v.push_back({SRC_UPDATE, 0, {}});
+        }
         if (mods_menu_entry_count()) {
             header("Mod actions");
             for (uint32_t i = 0; i < mods_menu_entry_count(); ++i)
@@ -338,6 +357,15 @@ MenuLine line_for(const Item &it) {
         mods_menu_entry(it.index, &owner, &path, &label);
         l.label = label ? label : "";
         l.value = ">";
+        break;
+    }
+    case SRC_UPDATE: {
+        char status[96], detail[320];
+        host_update_status(status, sizeof status);
+        host_update_detail(detail, sizeof detail);
+        l.label = "Update now";
+        l.value = status;
+        l.help = detail;
         break;
     }
     case SRC_APPLY:
@@ -601,6 +629,8 @@ void activate(const Item &it) {
         g_draft.clear();
     } else if (it.src == SRC_MENU)
         mods_menu_activate(it.index);
+    else if (it.src == SRC_UPDATE)
+        host_update_activate();
     else
         adjust(it, +1, true);
 }
