@@ -127,6 +127,7 @@ static void log_line(const char *text) {
 #include "cheats.h" /* infinite nitrous and speedbreaker */
 #include "camera.h" /* look around with the right stick */
 #include "extras.h" /* options from the NFSC Extra Options mod */
+#include "triggers.h" /* DualSense adaptive triggers */
 #include "smooth_sim.h" /* one physics step on every on-time frame */
 #include "hd_refl.h" /* HD reflections (Aero_'s NFSC HD Reflections) */
 

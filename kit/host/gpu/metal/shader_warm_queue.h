@@ -1,7 +1,7 @@
 // Scheduling half of the Metal shader warm-up (d3d9_metal.mm, class ShaderWarm), kept free of
 // Metal so its ordering rules can be tested without a device (tests/shader_warm_queue_tests.cpp).
 //
-// One background worker walks the recorded keys in first-use order; the draw path asks for a key
+// Background workers (several, so a cold Metal cache is filled quickly) walk the recorded keys in first-use order; the draw path asks for a key
 // when it first needs that library. The rules:
 //  - a key the worker already finished is handed over once (take returns it and forgets it);
 //  - a key the worker is compiling right now is waited for (bounded), never compiled twice;
@@ -38,7 +38,7 @@ template <class Lib> class ShaderWarmQueue {
         std::lock_guard<std::mutex> lock(mutex_);
         if (claimed_.count(k))
             return false;
-        current_ = k;
+        current_.insert(k);
         return true;
     }
     // Worker: compile of k finished (lib may be empty/null on failure).
@@ -47,8 +47,7 @@ template <class Lib> class ShaderWarmQueue {
             std::lock_guard<std::mutex> lock(mutex_);
             if (ok)
                 ready_[k] = lib;
-            if (current_ == k)
-                current_.clear();
+            current_.erase(k);
         }
         done_.notify_all();
     }
@@ -57,9 +56,9 @@ template <class Lib> class ShaderWarmQueue {
     bool take(const std::string &k, Lib *out,
               std::chrono::milliseconds bound = std::chrono::milliseconds(2000)) {
         std::unique_lock<std::mutex> lock(mutex_);
-        if (current_ == k) {
+        if (current_.count(k)) {
             ++coalesced_;
-            done_.wait_for(lock, bound, [&] { return current_ != k; });
+            done_.wait_for(lock, bound, [&] { return current_.count(k) == 0; });
         }
         auto it = ready_.find(k);
         if (it == ready_.end()) {
@@ -88,7 +87,7 @@ template <class Lib> class ShaderWarmQueue {
   private:
     std::set<std::string> known_, claimed_;
     std::unordered_map<std::string, Lib> ready_;
-    std::string current_;   // the key the worker is compiling now (empty: none)
+    std::set<std::string> current_;   // the keys the workers are compiling now
     std::mutex mutex_;
     std::condition_variable done_;
     uint32_t hits_ = 0, coalesced_ = 0, claimed_count_ = 0;

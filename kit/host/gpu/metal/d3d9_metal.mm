@@ -712,9 +712,12 @@ class ShaderWarm {
     // Worker only: a recorded library for the pipeline half (the one compiled above, or compiled
     // again from its verified recorded source when the draw path took it first).
     id<MTLLibrary> worker_library(const std::string &k, MTLCompileOptions *opts) {
-        auto it = libs_.find(k);
-        if (it != libs_.end())
-            return it->second;
+        {
+            std::lock_guard<std::mutex> lock(libs_mutex_);
+            auto it = libs_.find(k);
+            if (it != libs_.end())
+                return it->second;
+        }
         id<MTLLibrary> lib = nil;
         if (auto d = lib_dir_.find(k); d != lib_dir_.end()) {
             const std::string src = read_source(d->second, k);
@@ -723,44 +726,64 @@ class ShaderWarm {
                 lib = [dev_ newLibraryWithSource:[NSString stringWithUTF8String:src.c_str()] options:opts error:&error];
             }
         }
-        libs_[k] = lib;
-        return lib;
+        std::lock_guard<std::mutex> lock(libs_mutex_);
+        auto ins = libs_.emplace(k, lib);   // another thread may have compiled it meanwhile: keep that one
+        return ins.first->second;
+    }
+    // Runs fn(i) for i in [0, n) on a few threads (this one included). A cold system Metal cache made the
+    // single worker take 7.5 s over the libraries and 1.3 s over the pipelines (log 20261113-003547), so
+    // the draw path got to 22 pipelines first and frames held 146 / 386 ms.
+    template <class F> void parallel_for(size_t n, F fn) {
+        unsigned hw = std::thread::hardware_concurrency();
+        unsigned threads = hw >= 8 ? 4 : hw >= 4 ? 2 : 1;
+        if (const char *e = recomp_env("D3D9_WARM_THREADS"); e && atoi(e) > 0)
+            threads = (unsigned)atoi(e) > 8 ? 8u : (unsigned)atoi(e);
+        std::atomic<size_t> next{0};
+        auto loop = [&] {
+            for (size_t i; (i = next.fetch_add(1)) < n && !stop_.load();)
+                fn(i);
+        };
+        std::vector<std::thread> helpers;
+        for (unsigned t = 1; t < threads && t < n; ++t)
+            helpers.emplace_back(loop);
+        loop();
+        for (std::thread &h : helpers)
+            h.join();
     }
     void run_pipelines(MTLCompileOptions *opts) {
         const uint64_t t0 = os_monotonic_ns();
-        uint32_t made = 0, skipped = 0, taken_over = 0, mismatched = 0;
-        for (const std::string &spec : pipe_order_) {
-            if (stop_.load())
-                break;
+        std::atomic<uint32_t> made{0}, skipped{0}, taken_over{0}, mismatched{0};
+        parallel_for(pipe_order_.size(), [&](size_t index) {
+            const std::string &spec = pipe_order_[index];
             {
                 std::lock_guard<std::mutex> lock(pipe_mutex_);
                 if (pipe_claimed_.count(spec)) {
                     ++taken_over;
-                    continue;
+                    return;
                 }
             }
             PipeSpec p;
             if (!PipeSpec::parse(spec, &p)) {
                 ++skipped;
-                continue;
+                return;
             }
             @autoreleasepool {
                 id<MTLLibrary> vl = worker_library(p.vkey, opts), fl = worker_library(p.fkey, opts);
                 id<MTLFunction> vfn = [vl newFunctionWithName:@"vs_main"], ffn = [fl newFunctionWithName:@"ps_main"];
                 if (!vfn || !ffn) {
                     ++skipped;
-                    continue;
+                    return;
                 }
                 MTLRenderPipelineDescriptor *pd = warm_descriptor(p, vfn, ffn);
                 if (warm_spec_of(pd, p.vkey, p.fkey).text() != spec) {
                     ++mismatched;   // would not be the identity the draw path asks for
-                    continue;
+                    return;
                 }
                 NSError *error = nil;
                 id<MTLRenderPipelineState> pso = [dev_ newRenderPipelineStateWithDescriptor:pd error:&error];
                 if (!pso) {
                     ++skipped;
-                    continue;
+                    return;
                 }
                 std::lock_guard<std::mutex> lock(pipe_mutex_);
                 if (pipe_claimed_.count(spec)) {
@@ -770,30 +793,29 @@ class ShaderWarm {
                     ++made;
                 }
             }
-        }
+        });
         libs_.clear();
         fprintf(stderr,
                 "d3d9 metal: pipeline warm-up created %u recorded pipelines in the background in %.1f ms "
                 "(%u skipped, %u mismatched, %u created first by the draw path, %zu recorded%s)\n",
-                made, (os_monotonic_ns() - t0) / 1e6, skipped, mismatched, taken_over, pipe_order_.size(),
+                made.load(), (os_monotonic_ns() - t0) / 1e6, skipped.load(), mismatched.load(), taken_over.load(),
+                pipe_order_.size(),
                 stop_.load() ? ", stopped early" : "");
     }
     void run() {
         const uint64_t t0 = os_monotonic_ns();
-        uint32_t compiled = 0, skipped = 0, taken_over = 0;
+        std::atomic<uint32_t> compiled{0}, skipped{0}, taken_over{0};
         MTLCompileOptions *opts = options();
-        for (const auto &entry : order_) {
-            const std::string &k = entry.first;
-            if (stop_.load())
-                break;
-            const std::string src = read_source(entry.second, k);
+        parallel_for(order_.size(), [&](size_t index) {
+            const std::string &k = order_[index].first;
+            const std::string src = read_source(order_[index].second, k);
             if (src.empty() || src.size() > (1u << 20) || key(src) != k) {
                 ++skipped;   // missing, oversized, stale or altered: the draw path compiles it itself
-                continue;
+                return;
             }
             if (!queue_.begin(k)) {
                 ++taken_over;   // first use got there first and compiled it
-                continue;
+                return;
             }
             @autoreleasepool {
                 NSError *error = nil;
@@ -802,14 +824,16 @@ class ShaderWarm {
                                                           error:&error];
                 queue_.finish(k, lib, lib != nil);
                 ++(lib ? compiled : skipped);
-                if (lib && !pipe_order_.empty())
+                if (lib && !pipe_order_.empty()) {
+                    std::lock_guard<std::mutex> lock(libs_mutex_);
                     libs_[k] = lib;   // kept for the pipeline half below
+                }
             }
-        }
+        });
         fprintf(stderr,
                 "d3d9 metal: shader warm-up compiled %u recorded libraries in the background in %.1f ms "
                 "(%u skipped, %u compiled first by the draw path, %zu recorded%s)\n",
-                compiled, (os_monotonic_ns() - t0) / 1e6, skipped, taken_over, order_.size(),
+                compiled.load(), (os_monotonic_ns() - t0) / 1e6, skipped.load(), taken_over.load(), order_.size(),
                 stop_.load() ? ", stopped early" : "");
         if (!pipe_order_.empty() && !stop_.load())
             run_pipelines(opts);
@@ -830,6 +854,7 @@ class ShaderWarm {
     std::vector<std::string> pipe_order_;
     std::unordered_map<std::string, std::string> lib_dir_;
     std::unordered_map<std::string, id<MTLLibrary>> libs_;
+    std::mutex libs_mutex_;
     std::mutex pipe_mutex_;
     std::set<std::string> pipe_known_, pipe_claimed_;
     std::unordered_map<std::string, id<MTLRenderPipelineState>> pipe_ready_;

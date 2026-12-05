@@ -95,6 +95,24 @@ int main() {
         CHECK(duration_cast<milliseconds>(steady_clock::now() - t0).count() < 20);
         CHECK(q.coalesced() == 0 && q.claimed() == 1);
     }
+    {   // several workers: both keys in progress at once, each waited for until its own finish
+        ShaderWarmQueue<int> q;
+        q.add_known("h");
+        q.add_known("i");
+        CHECK(q.begin("h"));
+        CHECK(q.begin("i"));
+        std::thread w([&] {
+            std::this_thread::sleep_for(milliseconds(30));
+            q.finish("h", 5, true);
+            std::this_thread::sleep_for(milliseconds(30));
+            q.finish("i", 6, true);
+        });
+        int a = 0, b = 0;
+        CHECK(q.take("h", &a) && a == 5);
+        CHECK(q.take("i", &b) && b == 6);
+        w.join();
+        CHECK(q.coalesced() == 2);
+    }
     std::printf("shader_warm_queue_tests: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
