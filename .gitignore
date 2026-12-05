@@ -13,3 +13,6 @@ run-summary.txt
 build-log.txt
 *.log
 first-launch/
+
+# Assistant notes: kept locally, not published
+CLAUDE.md
