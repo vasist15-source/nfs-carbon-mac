@@ -15,6 +15,8 @@ Takes build/CarbonRecomp.app (run tools/build.py first) and adds:
                                   only with --button-icons: controller button icons from
                                   XtendedInput's release (xan1242; art by Aero_), downloaded
                                   from GitHub and checked; not part of this repository
+Rebuilding keeps the extras of the app it replaces (in --out, and in /Applications with --install): an app
+with button icons or HD UI gets them again without the flags. --no-button-icons / --no-hd-ui leave them out.
 Info.plist gets the app's name, the racing-games category and LSSupportsGameMode, so macOS
 turns on Game Mode in full screen. Every Mach-O is signed ad hoc, inside out.
 
@@ -81,6 +83,23 @@ def button_icons():
     ICONS_CACHE.parent.mkdir(parents=True, exist_ok=True)
     ICONS_CACHE.write_bytes(tpk)
     return ICONS_CACHE
+
+
+HD_MARKER = "hd-ui.txt"  # Contents/Resources/hd-ui.txt: this app's game copy has HD UI
+
+
+def existing_extras(app, game):
+    """(button icons, HD UI) of an already packaged app. HD UI: the marker package.py writes, or (apps made
+    before the marker) a GLOBAL/GlobalB.lzc that differs in size from the game folder's (HD UI always rewrites it)."""
+    res = app / "Contents/Resources"
+    if not res.is_dir():
+        return False, False
+    icons = (res / "Game" / ICONS_MEMBER).is_file()
+    hd = (res / HD_MARKER).is_file()
+    if not hd:
+        mine, stock = res / "Game/GLOBAL/GlobalB.lzc", game / "GLOBAL/GlobalB.lzc"
+        hd = mine.is_file() and stock.is_file() and mine.stat().st_size != stock.stat().st_size
+    return icons, hd
 
 
 def is_macho(p):
@@ -157,6 +176,10 @@ def main():
                     help="download and install the NFS Carbon Remastered UI HD textures (about 52 MB) into the app's copy")
     ap.add_argument("--button-icons", action="store_true",
                     help="download XtendedInput's controller button icons (about 1.5 MB) for the menus")
+    ap.add_argument("--no-hd-ui", action="store_true",
+                    help="leave HD UI out even if the app being replaced has it (it is kept otherwise)")
+    ap.add_argument("--no-button-icons", action="store_true",
+                    help="leave the button icons out even if the app being replaced has them (kept otherwise)")
     ap.add_argument("--icon", type=Path, help="a picture to use as the app icon (default: the game's own icon)")
     a = ap.parse_args()
 
@@ -176,6 +199,22 @@ def main():
         if not p.exists() or sha256(p) != mod["sha256"]:
             sys.exit(f"{p} is missing or not the rebased {mod['name']}: run tools/rebase_pe.py")
         aux.append((mod["name"], p))
+    # A plain rebuild used to drop HD UI and the button icons from an app that had them (2026-11-11/12: two
+    # `--install` runs without the flags replaced the HD install). The extras of the app(s) this run
+    # replaces are kept unless --no-hd-ui / --no-button-icons say otherwise.
+    replaced = [a.out / f"{APP_NAME}.app"] + ([Path("/Applications") / f"{APP_NAME}.app"] if a.install else [])
+    for old in replaced:
+        had_icons, had_hd = existing_extras(old, game)
+        if had_icons and not a.button_icons and not a.no_button_icons:
+            a.button_icons = True
+            print(f"button icons: kept (the app being replaced, {old}, has them; --no-button-icons leaves them out)")
+        if had_hd and not a.hd_ui and not a.no_hd_ui:
+            a.hd_ui = True
+            print(f"HD UI: kept (the app being replaced, {old}, has it; --no-hd-ui leaves it out)")
+    if a.no_button_icons:
+        a.button_icons = False
+    if a.no_hd_ui:
+        a.hd_ui = False
     if subprocess.run(["/usr/bin/pgrep", "-f", f"{APP_NAME}.app/Contents/MacOS/{BINARY}"],
                       capture_output=True).returncode == 0:
         sys.exit("the game is running; quit it first")
@@ -221,6 +260,7 @@ def main():
         if mod:
             print("HD UI: installing Remastered UI into the app's copy of the game ...")
             hd_ui.install(res / "Game", mod)
+            (res / HD_MARKER).write_text("NFS Carbon Remastered UI installed by package.py --hd-ui\n")
 
     info = tmp / "Contents/Info.plist"
     plist = plistlib.loads(info.read_bytes())
