@@ -1,0 +1,19 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Need for Speed: Carbon",
+  "wikidata": "Q219795",
+  "system": "PC (Windows)",
+  "type": "recomp",
+  "original": {
+    "revision": "1.4",
+    "sha1": "5d057596fa9ecdf66f735c8d7db092148c949c6c"
+  },
+  "status": "released",
+  "targets": ["macOS"],
+  "toolchain": "recomp-kit",
+  "approach": "Static recompilation of the x86 code to C, with a Direct3D 9 to Metal renderer",
+  "maintainers": [
+    { "name": "vasist15-source", "link": "https://github.com/vasist15-source" }
+  ],
+  "notes": "Fully playable on Apple Silicon Macs: career, races, garage and menus at 60 fps with sound. Widescreen, controller layout and rumble, and HD reflections are built in. The Setup app builds the game from your own copy; the sha1 is that of the unwrapped NFSC.exe, version 1.4."
+}
